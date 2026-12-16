@@ -1,11 +1,13 @@
 """Action inputs."""
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from commit.errors import ActionError
+from commit.git import run_git
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -174,12 +176,18 @@ def resolve_path(workspace: str, path: str) -> Path:
         Path: The absolute repository directory.
 
     Raises:
-        ActionError: If the path points outside the workspace.
+        ActionError: If the path is outside the workspace or isn't a repository root.
 
     """
     root = Path(workspace).resolve()
     resolved = (root / path).resolve()
     if not resolved.is_relative_to(root):
         raise ActionError(f"Input 'path' must be inside the workspace, got '{path}'")
+
+    toplevel = run_git(resolved, "rev-parse", "--show-toplevel").removesuffix(b"\n")
+    if resolved != Path(os.fsdecode(toplevel)):
+        raise ActionError(
+            f"Input 'path' must point to the repository root, got '{path}'"
+        )
 
     return resolved

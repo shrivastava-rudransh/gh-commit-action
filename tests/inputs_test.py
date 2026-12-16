@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from commit.errors import ActionError
+from commit.git import run_git
 from commit.inputs import (
     Inputs,
     get_input,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 @pytest.fixture
 def env(tmp_path: Path) -> dict[str, str]:
     """Return the environment the runner sets, with every input given."""
+    run_git(tmp_path, "init", "--quiet")
     return {
         "GITHUB_GRAPHQL_URL": "https://api.github.com/graphql",
         "GITHUB_OUTPUT": str(tmp_path / "output"),
@@ -205,8 +207,18 @@ def test_parse_patterns_empty(value: str) -> None:
     ],
 )
 def test_resolve_path(tmp_path: Path, path: str, expected: str) -> None:
-    """Resolve the path inside the workspace."""
+    """Accept a repository root anywhere inside the workspace."""
+    run_git(tmp_path, "init", "--quiet", expected or ".")
     assert resolve_path(str(tmp_path), path) == (tmp_path / expected).resolve()
+
+
+def test_reject_subdirectory(env: dict[str, str], tmp_path: Path) -> None:
+    """Reject a path inside the checkout during input validation."""
+    (tmp_path / "src").mkdir()
+    env["INPUT_PATH"] = "src"
+
+    with pytest.raises(ActionError, match="must point to the repository root"):
+        read_inputs(env)
 
 
 @pytest.mark.parametrize("path", ["..", "../other", "repo/../..", "/etc"])

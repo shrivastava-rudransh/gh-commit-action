@@ -35,7 +35,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   path:
-    description: Relative path under $GITHUB_WORKSPACE to the git repository.
+    description: Path to the repository root, relative to $GITHUB_WORKSPACE.
     required: false
     default: .
 
