@@ -509,3 +509,14 @@ def test_run_git_not_installed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(ActionError, match="git is not installed"):
         run_git(repo, "ls-files")
+
+
+def test_sparse_checkout(repo: Path) -> None:
+    """Skip paths outside the checkout while preserving real deletions."""
+    run(repo, "sparse-checkout", "set", "--cone")
+    assert not (repo / "dir/b.txt").exists()
+    (repo / "a.txt").unlink()
+    (repo / "new.txt").touch()
+
+    assert changed(repo, ("*.txt", "dir/*")) == (["new.txt"], ["a.txt"])
+    assert changed(repo, ("dir/*",)) == ([], [])

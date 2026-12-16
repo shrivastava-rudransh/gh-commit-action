@@ -237,6 +237,14 @@ def stage_changes(path: Path, patterns: Sequence[str], env: Mapping[str, str]) -
         *patterns,
         env=env,
     )
+
+    if not paths:
+        return
+
+    sparse = run_git(path, "config", "--bool", "--default=false", "core.sparseCheckout")
+    if sparse.strip() == b"true":
+        paths = run_git(path, "sparse-checkout", "check-rules", "-z", stdin=paths)
+
     if paths:
         run_git(
             path,
