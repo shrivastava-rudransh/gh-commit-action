@@ -1,0 +1,109 @@
+name: e2e
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      BRANCH: e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create test branch
+        id: create_branch
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/heads/$BRANCH" \
+            -f sha="$GITHUB_SHA" > /dev/null
+
+      - name: Change files
+        run: |
+          echo "# e2e run $GITHUB_RUN_ID" >> Makefile
+          rm poetry.lock
+          git mv requirements/build.in requirements/renamed.in
+          mkdir e2e
+          echo "space" > "e2e/with space.txt"
+          printf '\000\377 binary' > e2e/binary.bin
+
+      - name: Commit changes
+        id: commit
+        uses: ./  # zizmor: ignore[self-repository]
+        with:
+          branch: ${{ env.BRANCH }}
+          commit-message: 'e2e: commit changes'
+          commit-body: run ${{ github.run_id }}
+
+      - name: Check commit
+        env:
+          SHA: ${{ steps.commit.outputs.commit-sha }}
+        run: |
+          [[ -n "$SHA" ]] || { echo "::error::No commit-sha output"; exit 1; }
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA")"
+
+          verified="$(jq -r .commit.verification.verified <<< "$commit")"
+          [[ "$verified" == true ]] || { echo "::error::Commit is not verified"; exit 1; }
+
+          parent="$(jq -r '.parents[0].sha' <<< "$commit")"
+          [[ "$parent" == "$GITHUB_SHA" ]] || { echo "::error::Parent is $parent"; exit 1; }
+
+          message="$(jq -r .commit.message <<< "$commit")"
+          expected="$(printf 'e2e: commit changes\n\nrun %s' "$GITHUB_RUN_ID")"
+          [[ "$message" == "$expected" ]] || { echo "::error::Message is $message"; exit 1; }
+
+          git add --all
+          tree="$(jq -r .commit.tree.sha <<< "$commit")"
+          [[ "$tree" == "$(git write-tree)" ]] || { echo "::error::Tree differs"; exit 1; }
+
+      - name: Reset work tree
+        run: git reset --hard --quiet && git clean --force -d --quiet
+
+      - name: Run without changes
+        id: unchanged
+        uses: ./  # zizmor: ignore[self-repository]
+        with:
+          branch: ${{ env.BRANCH }}
+          commit-message: 'e2e: no changes'
+
+      - name: Check no commit was made
+        env:
+          SHA: ${{ steps.unchanged.outputs.commit-sha }}
+        run: |
+          [[ -z "$SHA" ]] || { echo "::error::Unexpected commit $SHA"; exit 1; }
+
+      - name: Change a file after the branch moved
+        run: echo "# stale" >> Makefile
+
+      - name: Commit to the moved branch
+        id: stale
+        continue-on-error: true
+        uses: ./  # zizmor: ignore[self-repository]
+        with:
+          branch: ${{ env.BRANCH }}
+          commit-message: 'e2e: stale checkout'
+
+      - name: Check the commit was refused
+        env:
+          OUTCOME: ${{ steps.stale.outcome }}
+        run: |
+          [[ "$OUTCOME" == failure ]] || { echo "::error::Outcome is $OUTCOME"; exit 1; }
+
+      - name: Delete test branch
+        if: always() && steps.create_branch.outcome == 'success'
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true

@@ -1,0 +1,32 @@
+[project]
+name = "gh-commit-action"
+version = "0.1.0"
+description = "Commit git changes"
+authors = [ { name = "Rudransh Shrivastava", email = "rudransh@victoriametrics.com" } ]
+requires-python = ">=3.14"
+classifiers = [
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+]
+
+[tool.poetry]
+package-mode = false
+group.dev.dependencies.pytest = "9.2.0"
+
+[tool.ruff]
+target-version = "py314"
+lint.select = [ "ALL" ]
+lint.ignore = [ "COM812", "CPY001", "EM101", "EM102", "TRY003" ]
+lint.per-file-ignores."tests/**" = [ "S101", "S105", "S106", "S603", "S607" ]
+lint.pydocstyle.convention = "google"
+
+[tool.mypy]
+mypy_path = "src"
+files = [ "src", "tests" ]
+python_version = "3.14"
+strict = true
+
+[tool.pytest]
+ini_options.testpaths = [ "tests" ]
+ini_options.pythonpath = [ "src" ]

@@ -1,0 +1,50 @@
+name: Commit git changes
+description: Commit git changes to GitHub
+
+inputs:
+  allow-empty:
+    description: Allow making an empty commit if there are no changes.
+    required: false
+    default: false
+  commit-message:
+    description: The commit message.
+    required: true
+  commit-body:
+    description: The commit body.
+    required: false
+  repository:
+    description: Repository to commit to, with owner. For example, `owner/repo`.
+    required: false
+    default: ${{ github.repository }}
+  branch:
+    description: The name of the branch to commit to.
+    required: true
+  file-pattern:
+    description: |
+      Git pathspecs limiting which changed files are committed, one per line.
+      Lines starting with `:!` exclude matches. For example:
+
+        file-pattern: |
+          app/*.go
+          docs/**
+          :!docs/drafts/**
+    required: false
+    default: .
+  token:
+    description: Token used to create the commit.
+    required: false
+    default: ${{ github.token }}
+  path:
+    description: Relative path under $GITHUB_WORKSPACE to the git repository.
+    required: false
+    default: .
+
+outputs:
+  commit-url:
+    description: The URL of the created commit.
+  commit-sha:
+    description: The SHA of the created commit.
+
+runs:
+  using: docker
+  image: Dockerfile
