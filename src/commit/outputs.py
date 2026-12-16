@@ -2,12 +2,12 @@
 
 from typing import TYPE_CHECKING
 
-from gh_commit.errors import ActionError
+from commit.errors import ActionError
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from gh_commit.github import Commit
+    from commit.github import Commit
 
 
 def write_outputs(output_file: Path, commit: Commit) -> None:

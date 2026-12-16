@@ -1,12 +1,12 @@
-"""Tests for gh_commit.outputs."""
+"""Tests for commit.outputs."""
 
 from typing import TYPE_CHECKING
 
 import pytest
 
-from gh_commit.errors import ActionError
-from gh_commit.github import Commit
-from gh_commit.outputs import write_outputs
+from commit.errors import ActionError
+from commit.github import Commit
+from commit.outputs import write_outputs
 
 if TYPE_CHECKING:
     from pathlib import Path

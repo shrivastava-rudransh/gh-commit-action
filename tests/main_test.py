@@ -1,4 +1,4 @@
-"""Tests for gh_commit.__main__."""
+"""Tests for commit.__main__."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-import gh_commit.__main__ as entry
-from gh_commit.errors import ActionError
-from gh_commit.git import Addition, Changes
-from gh_commit.github import Commit
-from gh_commit.inputs import Inputs
+import commit.__main__ as entry
+from commit.errors import ActionError
+from commit.git import Addition, Changes
+from commit.github import Commit
+from commit.inputs import Inputs
 
 if TYPE_CHECKING:
     from collections.abc import Callable

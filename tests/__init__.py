@@ -1,1 +1,1 @@
-"""Tests for gh_commit."""
+"""Tests for commit."""

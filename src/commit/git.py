@@ -9,7 +9,7 @@ from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from gh_commit.errors import ActionError
+from commit.errors import ActionError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence

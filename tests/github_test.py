@@ -1,4 +1,4 @@
-"""Tests for gh_commit.github."""
+"""Tests for commit.github."""
 
 import json
 import threading
@@ -10,17 +10,17 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from gh_commit import github
-from gh_commit.errors import ActionError
-from gh_commit.git import Addition, Changes
-from gh_commit.github import (
+from commit import github
+from commit.errors import ActionError
+from commit.git import Addition, Changes
+from commit.github import (
     MUTATION,
     Commit,
     build_payload,
     parse_response,
     post_graphql,
 )
-from gh_commit.inputs import Inputs
+from commit.inputs import Inputs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

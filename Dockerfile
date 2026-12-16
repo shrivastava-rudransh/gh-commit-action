@@ -37,6 +37,6 @@ FROM base AS runtime
 
 ENV PYTHONPATH="/app"
 
-COPY --chmod=555 src/gh_commit /app/gh_commit
+COPY --chmod=555 src/commit /app/commit
 
-ENTRYPOINT [ "python", "-m", "gh_commit" ]
+ENTRYPOINT [ "python", "-P", "-m", "commit" ]

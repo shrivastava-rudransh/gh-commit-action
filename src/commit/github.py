@@ -7,11 +7,11 @@ import urllib.request
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from gh_commit.errors import ActionError
+from commit.errors import ActionError
 
 if TYPE_CHECKING:
-    from gh_commit.git import Changes
-    from gh_commit.inputs import Inputs
+    from commit.git import Changes
+    from commit.inputs import Inputs
 
 type Payload = dict[str, object]
 

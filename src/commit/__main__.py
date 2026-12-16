@@ -3,11 +3,11 @@
 import os
 import sys
 
-from gh_commit.errors import ActionError
-from gh_commit.git import git_changes, git_head
-from gh_commit.github import build_payload, parse_response, post_graphql
-from gh_commit.inputs import read_inputs
-from gh_commit.outputs import write_outputs
+from commit.errors import ActionError
+from commit.git import git_changes, git_head
+from commit.github import build_payload, parse_response, post_graphql
+from commit.inputs import read_inputs
+from commit.outputs import write_outputs
 
 
 def escape(message: str) -> str:

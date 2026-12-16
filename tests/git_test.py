@@ -1,4 +1,4 @@
-"""Tests for gh_commit.git."""
+"""Tests for commit.git."""
 
 import shutil
 import subprocess
@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from gh_commit.errors import ActionError
-from gh_commit.git import (
+from commit.errors import ActionError
+from commit.git import (
     Addition,
     Changes,
     check_unmerged,

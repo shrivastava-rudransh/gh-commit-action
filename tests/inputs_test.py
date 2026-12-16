@@ -1,11 +1,11 @@
-"""Tests for gh_commit.inputs."""
+"""Tests for commit.inputs."""
 
 from typing import TYPE_CHECKING
 
 import pytest
 
-from gh_commit.errors import ActionError
-from gh_commit.inputs import (
+from commit.errors import ActionError
+from commit.inputs import (
     Inputs,
     get_input,
     get_variable,
