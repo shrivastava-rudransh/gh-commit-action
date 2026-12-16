@@ -1,0 +1,201 @@
+"""Git working tree access."""
+
+import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from itertools import batched
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from gh_commit.errors import ActionError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+# https://git-scm.com/docs/git-diff-index#_raw_output_format
+#   A   added
+#   D   deleted
+#   M   modified
+#   T   file type changed
+STATUS_DELETED = "D"
+STATUSES_ADDED = frozenset({"A", "M", "T"})
+
+
+@dataclass(frozen=True)
+class Addition:
+    """File to add, with the contents git would commit."""
+
+    contents: bytes
+    path: str
+
+
+@dataclass(frozen=True)
+class Changes:
+    """Changed paths relative to the repository root."""
+
+    additions: tuple[Addition, ...]
+    deletions: tuple[str, ...]
+
+    @property
+    def is_empty(self) -> bool:
+        """Return whether there are no additions or deletions."""
+        return not self.additions and not self.deletions
+
+
+def check_unmerged(path: Path, patterns: Sequence[str]) -> None:
+    """Fail if a path matching the patterns has merge conflicts.
+
+    Args:
+        path (Path): The repository directory.
+        patterns (Sequence[str]): The pathspecs to check.
+
+    Raises:
+        ActionError: If git fails or a path has merge conflicts.
+
+    """
+    output = run_git(path, "ls-files", "--unmerged", "-z", "--", *patterns).decode()
+
+    # "MODE BLOB STAGE\tPATH\0" per conflict stage, so a path repeats.
+    conflicts = sorted(
+        {entry.split("\t", 1)[1] for entry in output.split("\0") if entry}
+    )
+    if conflicts:
+        raise ActionError(f"Paths have merge conflicts: {', '.join(conflicts)}")
+
+
+def git_changes(path: Path, patterns: Sequence[str]) -> Changes:
+    """Return the working tree changes matching the patterns.
+
+    Args:
+        path (Path): The repository directory.
+        patterns (Sequence[str]): The pathspecs limiting the changes.
+
+    Returns:
+        Changes: The changes relative to HEAD.
+
+    Raises:
+        ActionError: If git fails or a matching path has merge conflicts.
+
+    """
+    check_unmerged(path, patterns)
+    objects = run_git(path, "rev-parse", "--git-path", "objects").decode().strip()
+
+    # Stage the work tree into a temporary index and object directory, so the
+    # repository is left untouched, then diff that index against HEAD.
+    with tempfile.TemporaryDirectory() as directory:
+        (Path(directory) / "objects").mkdir()
+        env = {
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((path / objects).resolve()),
+            "GIT_INDEX_FILE": str(Path(directory) / "index"),
+            "GIT_OBJECT_DIRECTORY": str(Path(directory) / "objects"),
+        }
+        run_git(path, "read-tree", "HEAD", env=env)
+        run_git(path, "add", "--all", env=env)
+        output = run_git(
+            path, "diff-index", "--cached", "-z", "HEAD", "--", *patterns, env=env
+        )
+        return parse_diff(output.decode(), lambda blob: read_blob(path, blob, env=env))
+
+
+def git_head(path: Path) -> str:
+    """Return the SHA of HEAD.
+
+    Args:
+        path (Path): The repository directory.
+
+    Returns:
+        str: The full commit SHA.
+
+    Raises:
+        ActionError: If git fails.
+
+    """
+    return run_git(path, "rev-parse", "HEAD").decode().strip()
+
+
+def parse_diff(output: str, read: Callable[[str], bytes]) -> Changes:
+    """Parse changes from git diff-index output.
+
+    Args:
+        output (str): The output of git diff-index -z.
+        read (Callable[[str], bytes]): The reader of blob contents by object ID.
+
+    Returns:
+        Changes: The files to add and paths to delete.
+
+    Raises:
+        ActionError: If a change has an unexpected status.
+
+    """
+    additions: list[Addition] = []
+    deletions: list[str] = []
+
+    # ":SRC_MODE DST_MODE SRC_BLOB DST_BLOB STATUS\0PATH\0" per change, e.g.
+    #  :100644 100644 7898192... b77b4eb... M\0a.txt\0
+    # Blob IDs are 40 characters; they are shortened here.
+    # Every field ends with \0, so the split leaves an empty string at the end.
+    fields = output.split("\0")[:-1]
+    for info, path in batched(fields, 2, strict=True):
+        _src_mode, _dst_mode, _src_blob, dst_blob, status = info.split(" ")
+        if status == STATUS_DELETED:
+            deletions.append(path)
+        elif status in STATUSES_ADDED:
+            additions.append(Addition(contents=read(dst_blob), path=path))
+        else:
+            raise ActionError(f"Unexpected git diff status {status} for {path}")
+
+    return Changes(additions=tuple(additions), deletions=tuple(deletions))
+
+
+def read_blob(path: Path, blob: str, env: Mapping[str, str] | None = None) -> bytes:
+    """Return the contents of a git blob.
+
+    Args:
+        path (Path): The repository directory.
+        blob (str): The blob object ID.
+        env (Mapping[str, str], optional): Environment variables to add.
+            Defaults to none.
+
+    Returns:
+        bytes: The blob contents.
+
+    Raises:
+        ActionError: If git fails.
+
+    """
+    return run_git(path, "cat-file", "blob", blob, env=env)
+
+
+def run_git(path: Path, *args: str, env: Mapping[str, str] | None = None) -> bytes:
+    """Run git in a directory.
+
+    Args:
+        path (Path): The directory to run git in.
+        *args: The git arguments.
+        env (Mapping[str, str], optional): Environment variables to add.
+            Defaults to none.
+
+    Returns:
+        bytes: The standard output.
+
+    Raises:
+        ActionError: If git is not installed or exits with an error.
+
+    """
+    if (executable := shutil.which("git")) is None:
+        raise ActionError("git is not installed")
+
+    result = subprocess.run(  # noqa: S603 - fixed git arguments, no shell
+        [executable, *args],
+        capture_output=True,
+        check=False,
+        cwd=path,
+        env={**os.environ, **env} if env else None,
+    )
+    if result.returncode:
+        stderr = result.stderr.decode(errors="replace").strip()
+        raise ActionError(f"git {args[0]} failed: {stderr}")
+
+    return result.stdout
