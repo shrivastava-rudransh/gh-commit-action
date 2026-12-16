@@ -262,6 +262,25 @@ def test_ignored_file(repo: Path) -> None:
     assert changed(repo, ("ignored.txt",)) == ([], [])
 
 
+@pytest.mark.parametrize("patterns", [("a.txt", "missing/*"), (".", ":!nested")])
+def test_skip_unrelated_repository(repo: Path, patterns: tuple[str, ...]) -> None:
+    """Skip an empty nested repository that would make git add --all fail."""
+    run(repo, "init", "--quiet", "nested")
+    (repo / "a.txt").write_text("changed\n")
+
+    assert changed(repo, patterns) == (["a.txt"], [])
+
+
+def test_pattern_additions_and_deletions(repo: Path) -> None:
+    """Stage matching deletions and treat expanded filenames literally."""
+    (repo / "dir/b.txt").unlink()
+    name = "dir/[new]\nfile.txt"
+    (repo / name).write_text("new\n")
+    (repo / "dir/skip.txt").touch()
+
+    assert changed(repo, ("dir/*.txt", ":!dir/skip.txt")) == ([name], ["dir/b.txt"])
+
+
 def test_pattern_limits_changes(repo: Path) -> None:
     """Report only changes matching the pattern."""
     (repo / "a.txt").write_text("changed\n")

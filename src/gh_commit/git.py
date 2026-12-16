@@ -92,7 +92,7 @@ def git_changes(path: Path, patterns: Sequence[str]) -> Changes:
             "GIT_OBJECT_DIRECTORY": str(Path(directory) / "objects"),
         }
         run_git(path, "read-tree", "HEAD", env=env)
-        run_git(path, "add", "--all", env=env)
+        stage_changes(path, patterns, env)
         output = run_git(
             path, "diff-index", "--cached", "-z", "HEAD", "--", *patterns, env=env
         )
@@ -168,7 +168,12 @@ def read_blob(path: Path, blob: str, env: Mapping[str, str] | None = None) -> by
     return run_git(path, "cat-file", "blob", blob, env=env)
 
 
-def run_git(path: Path, *args: str, env: Mapping[str, str] | None = None) -> bytes:
+def run_git(
+    path: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    stdin: bytes | None = None,
+) -> bytes:
     """Run git in a directory.
 
     Args:
@@ -176,6 +181,7 @@ def run_git(path: Path, *args: str, env: Mapping[str, str] | None = None) -> byt
         *args: The git arguments.
         env (Mapping[str, str], optional): Environment variables to add.
             Defaults to none.
+        stdin (bytes, optional): Data to send to Git on standard input.
 
     Returns:
         bytes: The standard output.
@@ -193,6 +199,7 @@ def run_git(path: Path, *args: str, env: Mapping[str, str] | None = None) -> byt
             capture_output=True,
             check=False,
             cwd=path,
+            input=stdin,
             env={**os.environ, **env} if env else None,
         )
     except OSError as error:
@@ -203,3 +210,41 @@ def run_git(path: Path, *args: str, env: Mapping[str, str] | None = None) -> byt
         raise ActionError(f"git {args[0]} failed: {stderr}")
 
     return result.stdout
+
+
+def stage_changes(path: Path, patterns: Sequence[str], env: Mapping[str, str]) -> None:
+    """Stage matching working tree changes in the temporary index.
+
+    Args:
+        path (Path): The repository directory.
+        patterns (Sequence[str]): Git pathspecs to include or exclude.
+        env (Mapping[str, str]): Temporary index and object directory settings.
+
+    """
+    if tuple(patterns) == (".",):
+        run_git(path, "add", "--all", "--", ".", env=env)
+        return
+
+    # git add rejects unmatched patterns and explicitly named ignored files.
+    paths = run_git(
+        path,
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        *patterns,
+        env=env,
+    )
+    if paths:
+        run_git(
+            path,
+            "--literal-pathspecs",
+            "add",
+            "--all",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            env=env,
+            stdin=paths,
+        )
