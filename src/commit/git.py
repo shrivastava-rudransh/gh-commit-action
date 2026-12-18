@@ -19,12 +19,12 @@ if TYPE_CHECKING:
 #   D   deleted
 #   M   modified
 #   T   file type changed
-STATUS_DELETED = "D"
-STATUSES_ADDED = frozenset({"A", "M", "T"})
+ADDITION_STATUSES = frozenset({"A", "M", "T"})
+DELETED_STATUS = "D"
 
 
 @dataclass(frozen=True)
-class Addition:
+class FileAddition:
     """File to add, with the contents git would commit."""
 
     contents: bytes
@@ -32,10 +32,10 @@ class Addition:
 
 
 @dataclass(frozen=True)
-class Changes:
+class FileChanges:
     """Changed paths relative to the repository root."""
 
-    additions: tuple[Addition, ...]
+    additions: tuple[FileAddition, ...]
     deletions: tuple[str, ...]
 
     @property
@@ -44,7 +44,7 @@ class Changes:
         return not self.additions and not self.deletions
 
 
-def check_unmerged(path: Path, patterns: Sequence[str]) -> None:
+def check_merge_conflicts(path: Path, patterns: Sequence[str]) -> None:
     """Fail if a path matching the patterns has merge conflicts.
 
     Args:
@@ -55,17 +55,25 @@ def check_unmerged(path: Path, patterns: Sequence[str]) -> None:
         ActionError: If git fails or a path has merge conflicts.
 
     """
-    output = run_git(path, "ls-files", "--unmerged", "-z", "--", *patterns).decode()
+    output = decode_git_paths(run_git(path, "ls-files", "--unmerged", "-z", "--", *patterns))
 
     # "MODE BLOB STAGE\tPATH\0" per conflict stage, so a path repeats.
-    conflicts = sorted(
-        {entry.split("\t", 1)[1] for entry in output.split("\0") if entry}
-    )
+    conflicts = sorted({entry.split("\t", 1)[1] for entry in output.split("\0") if entry})
     if conflicts:
-        raise ActionError(f"Paths have merge conflicts: {', '.join(conflicts)}")
+        message = f"Paths have merge conflicts: {', '.join(conflicts)}"
+        raise ActionError(message)
 
 
-def git_changes(path: Path, patterns: Sequence[str]) -> Changes:
+def decode_git_paths(output: bytes) -> str:
+    """Decode Git output containing filenames for the GraphQL request."""
+    try:
+        return output.decode()
+    except UnicodeDecodeError as error:
+        message = "Git filenames must be UTF-8 encoded"
+        raise ActionError(message) from error
+
+
+def get_git_changes(path: Path, patterns: Sequence[str]) -> FileChanges:
     """Return the working tree changes matching the patterns.
 
     Args:
@@ -73,33 +81,33 @@ def git_changes(path: Path, patterns: Sequence[str]) -> Changes:
         patterns (Sequence[str]): The pathspecs limiting the changes.
 
     Returns:
-        Changes: The changes relative to HEAD.
+        FileChanges: The changes relative to HEAD.
 
     Raises:
         ActionError: If git fails or a matching path has merge conflicts.
 
     """
-    check_unmerged(path, patterns)
+    check_merge_conflicts(path, patterns)
     objects = run_git(path, "rev-parse", "--git-path", "objects").decode().strip()
 
     # Stage the work tree into a temporary index and object directory, so the
     # repository is left untouched, then diff that index against HEAD.
     with tempfile.TemporaryDirectory() as directory:
-        (Path(directory) / "objects").mkdir()
+        temporary_path = Path(directory)
+        objects_path = temporary_path / "objects"
+        objects_path.mkdir()
         env = {
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((path / objects).resolve()),
-            "GIT_INDEX_FILE": str(Path(directory) / "index"),
-            "GIT_OBJECT_DIRECTORY": str(Path(directory) / "objects"),
+            "GIT_INDEX_FILE": str(temporary_path / "index"),
+            "GIT_OBJECT_DIRECTORY": str(objects_path),
         }
         run_git(path, "read-tree", "HEAD", env=env)
         stage_changes(path, patterns, env)
-        output = run_git(
-            path, "diff-index", "--cached", "-z", "HEAD", "--", *patterns, env=env
-        )
-        return parse_diff(output.decode(), lambda blob: read_blob(path, blob, env=env))
+        output = run_git(path, "diff-index", "--cached", "-z", "HEAD", "--", *patterns, env=env)
+        return parse_diff(decode_git_paths(output), lambda blob: read_blob(path, blob, env=env))
 
 
-def git_head(path: Path) -> str:
+def get_head_sha(path: Path) -> str:
     """Return the SHA of HEAD.
 
     Args:
@@ -115,7 +123,7 @@ def git_head(path: Path) -> str:
     return run_git(path, "rev-parse", "HEAD").decode().strip()
 
 
-def parse_diff(output: str, read: Callable[[str], bytes]) -> Changes:
+def parse_diff(output: str, read: Callable[[str], bytes]) -> FileChanges:
     """Parse changes from git diff-index output.
 
     Args:
@@ -123,13 +131,13 @@ def parse_diff(output: str, read: Callable[[str], bytes]) -> Changes:
         read (Callable[[str], bytes]): The reader of blob contents by object ID.
 
     Returns:
-        Changes: The files to add and paths to delete.
+        FileChanges: The files to add and paths to delete.
 
     Raises:
         ActionError: If a change has an unexpected status.
 
     """
-    additions: list[Addition] = []
+    additions: list[FileAddition] = []
     deletions: list[str] = []
 
     # ":SRC_MODE DST_MODE SRC_BLOB DST_BLOB STATUS\0PATH\0" per change, e.g.
@@ -138,15 +146,16 @@ def parse_diff(output: str, read: Callable[[str], bytes]) -> Changes:
     # Every field ends with \0, so the split leaves an empty string at the end.
     fields = output.split("\0")[:-1]
     for info, path in batched(fields, 2, strict=True):
-        _src_mode, _dst_mode, _src_blob, dst_blob, status = info.split(" ")
-        if status == STATUS_DELETED:
+        _, _, _, dst_blob, status = info.split(" ")
+        if status == DELETED_STATUS:
             deletions.append(path)
-        elif status in STATUSES_ADDED:
-            additions.append(Addition(contents=read(dst_blob), path=path))
+        elif status in ADDITION_STATUSES:
+            additions.append(FileAddition(contents=read(dst_blob), path=path))
         else:
-            raise ActionError(f"Unexpected git diff status {status} for {path}")
+            message = f"Unexpected git diff status {status} for {path}"
+            raise ActionError(message)
 
-    return Changes(additions=tuple(additions), deletions=tuple(deletions))
+    return FileChanges(additions=tuple(additions), deletions=tuple(deletions))
 
 
 def read_blob(path: Path, blob: str, env: Mapping[str, str] | None = None) -> bytes:
@@ -168,9 +177,9 @@ def read_blob(path: Path, blob: str, env: Mapping[str, str] | None = None) -> by
     return run_git(path, "cat-file", "blob", blob, env=env)
 
 
-def run_git(
+def run_git(  # type: ignore[no-untyped-def]
     path: Path,
-    *args: str,
+    *args,  # noqa: ANN002
     env: Mapping[str, str] | None = None,
     stdin: bytes | None = None,
 ) -> bytes:
@@ -191,23 +200,26 @@ def run_git(
 
     """
     if (executable := shutil.which("git")) is None:
-        raise ActionError("git is not installed")
+        message = "git is not installed"
+        raise ActionError(message)
 
     try:
         result = subprocess.run(  # noqa: S603 - fixed git arguments, no shell
-            [executable, *args],
+            [executable, "-c", f"safe.directory={path}", *args],
             capture_output=True,
             check=False,
             cwd=path,
-            input=stdin,
             env={**os.environ, **env} if env else None,
+            input=stdin,
         )
     except OSError as error:
-        raise ActionError(f"Cannot run git in {path}: {error}") from error
+        message = f"Cannot run git in {path}: {error}"
+        raise ActionError(message) from error
 
     if result.returncode:
         stderr = result.stderr.decode(errors="replace").strip()
-        raise ActionError(f"git {args[0]} failed: {stderr}")
+        message = f"git {args[0]} failed: {stderr}"
+        raise ActionError(message)
 
     return result.stdout
 

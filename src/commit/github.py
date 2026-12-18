@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from commit.errors import ActionError
 
 if TYPE_CHECKING:
-    from commit.git import Changes
+    from commit.git import FileChanges
     from commit.inputs import Inputs
 
 type Payload = dict[str, object]
@@ -40,14 +40,14 @@ class Commit:
 
 def build_payload(
     inputs: Inputs,
-    changes: Changes,
+    changes: FileChanges,
     head_sha: str,
 ) -> Payload:
     """Build the createCommitOnBranch request body.
 
     Args:
         inputs (Inputs): The validated action inputs.
-        changes (Changes): The paths to add and delete.
+        changes (FileChanges): The paths to add and delete.
         head_sha (str): The expected SHA of the branch head.
 
     Returns:
@@ -98,32 +98,42 @@ def parse_response(body: bytes) -> Commit:
     """
     try:
         response = json.loads(body)
-    except json.JSONDecodeError as error:
-        raise ActionError(
-            f"GraphQL response is not JSON: {body[:ERROR_BODY_LIMIT]!r}"
-        ) from error
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        message = f"GraphQL response is not JSON: {body[:ERROR_BODY_LIMIT]!r}"
+        raise ActionError(message) from error
 
     if not isinstance(response, dict):
-        raise ActionError(
-            f"GraphQL response is not an object: {body[:ERROR_BODY_LIMIT]!r}"
-        )
+        message = f"GraphQL response is not an object: {body[:ERROR_BODY_LIMIT]!r}"
+        raise ActionError(message)
 
-    if errors := response.get("errors"):
-        messages = (error.get("message", str(error)) for error in errors)
-        raise ActionError(f"GraphQL request failed: {'; '.join(messages)}")
+    errors = response.get("errors", [])
+    if not isinstance(errors, list):
+        message = "GraphQL response has an invalid errors field"
+        raise ActionError(message)
+
+    if errors:
+        messages = [
+            str(error.get("message") or error) if isinstance(error, dict) else str(error)
+            for error in errors
+        ]
+        message = f"GraphQL request failed: {'; '.join(messages)}"
+        raise ActionError(message)
 
     try:
         commit = response["data"]["createCommitOnBranch"]["commit"]
         sha, url = commit["oid"], commit["url"]
     except (KeyError, TypeError) as error:
-        raise ActionError(
-            f"GraphQL response has no commit: {body[:ERROR_BODY_LIMIT]!r}"
-        ) from error
+        message = f"GraphQL response has no commit: {body[:ERROR_BODY_LIMIT]!r}"
+        raise ActionError(message) from error
+
+    if not all(isinstance(value, str) and value.strip() for value in (sha, url)):
+        message = "GraphQL response has an invalid commit SHA or URL"
+        raise ActionError(message)
 
     return Commit(sha=sha, url=url)
 
 
-def post_graphql(url: str, token: str, payload: Payload) -> bytes:
+def send_graphql_request(url: str, token: str, payload: Payload) -> bytes:
     """Send a GraphQL request.
 
     Args:
@@ -154,13 +164,15 @@ def post_graphql(url: str, token: str, payload: Payload) -> bytes:
         ) as response:
             body: bytes = response.read()
     except urllib.error.HTTPError as error:
-        raise ActionError(
-            f"GraphQL request failed with HTTP {error.code}: "
-            f"{error.read()[:ERROR_BODY_LIMIT]!r}"
-        ) from error
+        message = (
+            f"GraphQL request failed with HTTP {error.code}: {error.read(ERROR_BODY_LIMIT)!r}"
+        )
+        raise ActionError(message) from error
     except urllib.error.URLError as error:
-        raise ActionError(f"GraphQL request failed: {error.reason}") from error
+        message = f"GraphQL request failed: {error.reason}"
+        raise ActionError(message) from error
     except TimeoutError as error:
-        raise ActionError("GraphQL request timed out") from error
+        message = "GraphQL request timed out"
+        raise ActionError(message) from error
 
     return body

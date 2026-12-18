@@ -8,9 +8,9 @@ ENV APK_CACHE_DIR="/root/.cache/apk" \
 RUN mkdir -p ${APK_CACHE_DIR} && \
     ln -fns ${APK_CACHE_DIR} ${APK_SYMLINK_DIR}
 
+# hadolint ignore=DL3018
 RUN --mount=type=cache,target=${APK_CACHE_DIR} \
-    apk add git && \
-    git config --system --add safe.directory '*'
+    apk add git
 
 FROM base AS poetry
 
@@ -23,13 +23,13 @@ ENV PIP_CACHE_DIR="/root/.cache/pip" \
 
 COPY --chmod=444 requirements/build.txt /tmp/
 RUN --mount=type=cache,target=${PIP_CACHE_DIR} \
-    pip install --only-binary :all: --require-hashes --requirement /tmp/build.txt
+    python -m pip install --only-binary :all: --require-hashes --requirement /tmp/build.txt
 
 WORKDIR /app
 
 FROM poetry AS dev
 
-COPY pyproject.toml poetry.lock* ./
+COPY poetry.lock pyproject.toml ./
 RUN --mount=type=cache,target=${POETRY_CACHE_DIR} \
     poetry install --only dev
 

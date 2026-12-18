@@ -5,39 +5,26 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from commit import github
 from commit.errors import ActionError
-from commit.git import Addition, Changes
+from commit.git import FileAddition, FileChanges
 from commit.github import (
     MUTATION,
     Commit,
     build_payload,
     parse_response,
-    post_graphql,
+    send_graphql_request,
 )
-from commit.inputs import Inputs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-HEAD = "h" * 40
-INPUTS = Inputs(
-    allow_empty=False,
-    branch="main",
-    commit_body="",
-    commit_message="message",
-    file_patterns=(".",),
-    graphql_url="https://api.github.com/graphql",
-    output_file=Path("output"),
-    path=Path("repo"),
-    repository="owner/repo",
-    token="token",
-)
+    from commit.inputs import Inputs
+
 PAYLOAD: dict[str, object] = {"query": "mutation", "variables": {}}
 SUCCESS = {
     "data": {
@@ -49,7 +36,7 @@ SUCCESS = {
 
 
 @dataclass
-class Received:
+class ReceivedRequest:
     """Request received by the fake GraphQL server."""
 
     body: bytes
@@ -58,25 +45,25 @@ class Received:
 
 
 @dataclass
-class Reply:
+class ServerResponse:
     """Response the fake GraphQL server sends."""
 
     body: bytes = json.dumps(SUCCESS).encode()
     delay: float = 0
-    received: list[Received] = field(default_factory=list)
+    received: list[ReceivedRequest] = field(default_factory=list)
     status: int = 200
 
 
 @pytest.fixture
-def server() -> Iterator[tuple[str, Reply]]:
+def server() -> Iterator[tuple[str, ServerResponse]]:
     """Run a local GraphQL server and yield its URL and reply settings."""
-    reply = Reply()
+    reply = ServerResponse()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers["Content-Length"])
             reply.received.append(
-                Received(
+                ReceivedRequest(
                     body=self.rfile.read(length),
                     headers=dict(self.headers),
                     method=self.command,
@@ -88,11 +75,11 @@ def server() -> Iterator[tuple[str, Reply]]:
             self.end_headers()
             self.wfile.write(reply.body)
 
-        def log_message(self, *_args: object) -> None:
+        def log_message(self, *_args) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN002
             """Keep test output clean."""
 
     http_server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+    thread = threading.Thread(daemon=True, target=http_server.serve_forever)
     thread.start()
     yield f"http://127.0.0.1:{http_server.server_port}/graphql", reply
     http_server.shutdown()
@@ -104,17 +91,19 @@ def payload_input(payload: dict[str, Any]) -> dict[str, Any]:
     return payload["variables"]["input"]  # type: ignore[no-any-return]
 
 
-def test_build_payload() -> None:
+def test_build_payload_includes_branch_head_files_and_message(
+    inputs: Inputs, head_sha: str
+) -> None:
     """Build the mutation with the branch, head, changes and message."""
-    changes = Changes(
+    changes = FileChanges(
         additions=(
-            Addition(contents=b"hello\n", path="a.txt"),
-            Addition(contents=b"\x00\xff binary", path="dir/bin"),
+            FileAddition(contents=b"hello\n", path="a.txt"),
+            FileAddition(contents=b"\x00\xff binary", path="dir/bin"),
         ),
         deletions=("old.txt",),
     )
 
-    payload = build_payload(INPUTS, changes, HEAD)
+    payload = build_payload(inputs, changes, head_sha)
 
     assert payload == {
         "query": MUTATION,
@@ -124,7 +113,7 @@ def test_build_payload() -> None:
                     "branchName": "main",
                     "repositoryNameWithOwner": "owner/repo",
                 },
-                "expectedHeadOid": HEAD,
+                "expectedHeadOid": head_sha,
                 "fileChanges": {
                     "additions": [
                         {"contents": "aGVsbG8K", "path": "a.txt"},
@@ -138,11 +127,11 @@ def test_build_payload() -> None:
     }
 
 
-def test_build_payload_commit_body() -> None:
+def test_build_payload_commit_body(inputs: Inputs, head_sha: str) -> None:
     """Send the commit body when one is given."""
-    inputs = replace(INPUTS, commit_body="body\n\nmore")
+    with_body = replace(inputs, commit_body="body\n\nmore")
 
-    payload = build_payload(inputs, Changes((), ()), HEAD)
+    payload = build_payload(with_body, FileChanges((), ()), head_sha)
 
     assert payload_input(payload)["message"] == {
         "body": "body\n\nmore",
@@ -150,23 +139,23 @@ def test_build_payload_commit_body() -> None:
     }
 
 
-def test_build_payload_no_changes() -> None:
+def test_build_payload_no_changes(inputs: Inputs, head_sha: str) -> None:
     """Send empty file changes for an empty commit."""
-    payload = build_payload(INPUTS, Changes((), ()), HEAD)
+    payload = build_payload(inputs, FileChanges((), ()), head_sha)
 
     assert payload_input(payload)["fileChanges"] == {"additions": [], "deletions": []}
 
 
-def test_build_payload_is_json() -> None:
+def test_build_payload_is_json(inputs: Inputs, head_sha: str) -> None:
     """Build a payload that serializes to JSON."""
-    changes = Changes(
-        additions=(Addition(contents=b"\x00\xff binary", path="bin"),), deletions=()
+    changes = FileChanges(
+        additions=(FileAddition(contents=b"\x00\xff binary", path="bin"),), deletions=()
     )
 
-    json.dumps(build_payload(INPUTS, changes, HEAD))
+    json.dumps(build_payload(inputs, changes, head_sha))
 
 
-def test_parse_response() -> None:
+def test_parse_response_returns_created_commit() -> None:
     """Return the created commit."""
     assert parse_response(json.dumps(SUCCESS).encode()) == Commit(
         sha="c" * 40, url="https://github.com/owner/repo/commit/c"
@@ -204,12 +193,14 @@ def test_parse_response_errors(errors: list[dict[str, str]], expected: str) -> N
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
+        pytest.param(b"\xff", "not JSON", id="invalid-encoding"),
+        pytest.param(b'{"errors": {"message": "bad"}}', "invalid errors", id="errors-object"),
+        pytest.param(b'{"errors": ["bad"]}', "request failed: bad", id="string-error"),
+        pytest.param(b'{"errors": [{"message":null}]}', "request failed", id="null-message"),
         pytest.param(b"<html>", "not JSON", id="not-json"),
         pytest.param(b"[]", "not an object", id="list"),
         pytest.param(b"{}", "has no commit", id="no-data"),
-        pytest.param(
-            b'{"data": {"createCommitOnBranch": null}}', "has no commit", id="null"
-        ),
+        pytest.param(b'{"data": {"createCommitOnBranch": null}}', "has no commit", id="null"),
         pytest.param(
             b'{"data": {"createCommitOnBranch": {"commit": {"oid": "c"}}}}',
             "has no commit",
@@ -223,11 +214,22 @@ def test_parse_response_invalid(body: bytes, expected: str) -> None:
         parse_response(body)
 
 
-def test_post_graphql(server: tuple[str, Reply]) -> None:
+@pytest.mark.parametrize("field", ["oid", "url"])
+@pytest.mark.parametrize("value", [None, "", "   ", 123])
+def test_parse_response_rejects_invalid_commit_fields(field: str, value: object) -> None:
+    """Reject missing values before they can reach workflow outputs."""
+    commit = {"oid": "c" * 40, "url": "https://github.com/owner/repo/commit/c", field: value}
+    body = json.dumps({"data": {"createCommitOnBranch": {"commit": commit}}}).encode()
+
+    with pytest.raises(ActionError, match="invalid commit SHA or URL"):
+        parse_response(body)
+
+
+def test_send_graphql_request_posts_authenticated_json(server: tuple[str, ServerResponse]) -> None:
     """Post the payload as JSON with the token and return the response."""
     url, reply = server
 
-    assert post_graphql(url, "secret", PAYLOAD) == reply.body
+    assert send_graphql_request(url, "secret", PAYLOAD) == reply.body
 
     (received,) = reply.received
     assert received.method == "POST"
@@ -237,28 +239,40 @@ def test_post_graphql(server: tuple[str, Reply]) -> None:
     assert received.headers["User-Agent"] == "gh-commit-action"
 
 
-def test_post_graphql_http_error(server: tuple[str, Reply]) -> None:
+def test_send_graphql_request_http_error(server: tuple[str, ServerResponse]) -> None:
     """Raise with the status and body of an HTTP error."""
     url, reply = server
     reply.status = 401
     reply.body = b'{"message": "Bad credentials"}'
 
     with pytest.raises(ActionError, match=r"HTTP 401: .*Bad credentials"):
-        post_graphql(url, "secret", PAYLOAD)
+        send_graphql_request(url, "secret", PAYLOAD)
 
 
-def test_post_graphql_unreachable() -> None:
+def test_http_error_limits_response_body(server: tuple[str, ServerResponse]) -> None:
+    """Truncate HTTP error details at the configured limit."""
+    url, reply = server
+    reply.status = 500
+    reply.body = b"x" * github.ERROR_BODY_LIMIT + b"tail"
+
+    with pytest.raises(ActionError, match="HTTP 500") as exc:
+        send_graphql_request(url, "secret", PAYLOAD)
+
+    assert "tail" not in str(exc.value)
+
+
+def test_send_graphql_request_unreachable() -> None:
     """Raise when the server cannot be reached."""
     closed = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
     url = f"http://127.0.0.1:{closed.server_port}/graphql"
     closed.server_close()
 
     with pytest.raises(ActionError, match="GraphQL request failed: "):
-        post_graphql(url, "secret", PAYLOAD)
+        send_graphql_request(url, "secret", PAYLOAD)
 
 
-def test_post_graphql_timeout(
-    server: tuple[str, Reply], monkeypatch: pytest.MonkeyPatch
+def test_send_graphql_request_timeout(
+    server: tuple[str, ServerResponse], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Raise when the server does not answer in time."""
     url, reply = server
@@ -266,4 +280,4 @@ def test_post_graphql_timeout(
     monkeypatch.setattr(github, "REQUEST_TIMEOUT_SECONDS", 0.1)
 
     with pytest.raises(ActionError, match="timed out"):
-        post_graphql(url, "secret", PAYLOAD)
+        send_graphql_request(url, "secret", PAYLOAD)

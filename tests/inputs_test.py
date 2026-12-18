@@ -11,7 +11,7 @@ from commit.inputs import (
     get_input,
     get_variable,
     parse_boolean,
-    parse_patterns,
+    parse_file_patterns,
     read_inputs,
     resolve_path,
 )
@@ -39,7 +39,7 @@ def env(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def test_read_inputs(env: dict[str, str], tmp_path: Path) -> None:
+def test_read_inputs_parses_runner_environment(env: dict[str, str], tmp_path: Path) -> None:
     """Read every input and runner variable."""
     assert read_inputs(env) == Inputs(
         allow_empty=False,
@@ -51,7 +51,7 @@ def test_read_inputs(env: dict[str, str], tmp_path: Path) -> None:
         output_file=tmp_path / "output",
         path=tmp_path.resolve(),
         repository="owner/repo",
-        token="token",
+        token="token",  # noqa: S106
     )
 
 
@@ -65,13 +65,9 @@ def test_optional_inputs_missing(env: dict[str, str]) -> None:
     assert inputs.commit_body == ""
 
 
-@pytest.mark.parametrize(
-    "name", ["branch", "commit-message", "path", "repository", "token"]
-)
+@pytest.mark.parametrize("name", ["branch", "commit-message", "path", "repository", "token"])
 @pytest.mark.parametrize("value", [None, "", "  "])
-def test_required_input_missing(
-    env: dict[str, str], name: str, value: str | None
-) -> None:
+def test_required_input_missing(env: dict[str, str], name: str, value: str | None) -> None:
     """Raise when a required input is missing or blank."""
     key = f"INPUT_{name.upper()}"
     if value is None:
@@ -83,9 +79,7 @@ def test_required_input_missing(
         read_inputs(env)
 
 
-@pytest.mark.parametrize(
-    "name", ["GITHUB_GRAPHQL_URL", "GITHUB_OUTPUT", "GITHUB_WORKSPACE"]
-)
+@pytest.mark.parametrize("name", ["GITHUB_GRAPHQL_URL", "GITHUB_OUTPUT", "GITHUB_WORKSPACE"])
 def test_runner_variable_missing(env: dict[str, str], name: str) -> None:
     """Raise when a variable the runner sets is missing."""
     del env[name]
@@ -94,9 +88,10 @@ def test_runner_variable_missing(env: dict[str, str], name: str) -> None:
         read_inputs(env)
 
 
-def test_multi_line_commit_message(env: dict[str, str]) -> None:
+@pytest.mark.parametrize("separator", ["\n", "\r", "\r\n"])
+def test_multiline_commit_message_is_rejected(env: dict[str, str], separator: str) -> None:
     """Raise when the commit message has more than one line."""
-    env["INPUT_COMMIT-MESSAGE"] = "headline\nbody"
+    env["INPUT_COMMIT-MESSAGE"] = f"headline{separator}body"
 
     with pytest.raises(ActionError, match="must be one line"):
         read_inputs(env)
@@ -129,7 +124,7 @@ def test_invalid_repository(env: dict[str, str], repository: str) -> None:
         read_inputs(env)
 
 
-def test_get_input(env: dict[str, str]) -> None:
+def test_get_input_strips_surrounding_whitespace(env: dict[str, str]) -> None:
     """Read a hyphenated input and strip surrounding whitespace."""
     env["INPUT_COMMIT-MESSAGE"] = "  message \n"
 
@@ -141,7 +136,7 @@ def test_get_input_missing() -> None:
     assert get_input({}, "commit-body") == ""
 
 
-def test_get_variable() -> None:
+def test_get_variable_reads_runner_environment() -> None:
     """Return a variable set by the runner."""
     assert get_variable({"GITHUB_OUTPUT": "/output"}, "GITHUB_OUTPUT") == "/output"
 
@@ -162,7 +157,7 @@ def test_get_variable_empty() -> None:
         ("False", False),
     ],
 )
-def test_parse_boolean(value: str, *, expected: bool) -> None:
+def test_parse_boolean_is_case_insensitive(value: str, *, expected: bool) -> None:
     """Parse true and false in any case."""
     assert parse_boolean("allow-empty", value) is expected
 
@@ -186,16 +181,16 @@ def test_parse_boolean_invalid(value: str) -> None:
         ),
     ],
 )
-def test_parse_patterns(value: str, expected: tuple[str, ...]) -> None:
+def test_parse_file_patterns_skips_blank_lines(value: str, expected: tuple[str, ...]) -> None:
     """Split the input into one pathspec per non-empty line."""
-    assert parse_patterns(value) == expected
+    assert parse_file_patterns(value) == expected
 
 
 @pytest.mark.parametrize("value", ["", "\n  \n"])
-def test_parse_patterns_empty(value: str) -> None:
+def test_parse_file_patterns_empty(value: str) -> None:
     """Raise when no pathspec is given."""
     with pytest.raises(ActionError, match="has no pathspecs"):
-        parse_patterns(value)
+        parse_file_patterns(value)
 
 
 @pytest.mark.parametrize(
@@ -206,7 +201,9 @@ def test_parse_patterns_empty(value: str) -> None:
         pytest.param("repo/../other", "other", id="normalized"),
     ],
 )
-def test_resolve_path(tmp_path: Path, path: str, expected: str) -> None:
+def test_resolve_path_accepts_repository_roots_in_workspace(
+    tmp_path: Path, path: str, expected: str
+) -> None:
     """Accept a repository root anywhere inside the workspace."""
     run_git(tmp_path, "init", "--quiet", expected or ".")
     assert resolve_path(str(tmp_path), path) == (tmp_path / expected).resolve()

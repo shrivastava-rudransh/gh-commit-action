@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 COMMIT = Commit(sha="c" * 40, url="https://github.com/owner/repo/commit/ccc")
 
 
-def test_write_outputs(tmp_path: Path) -> None:
+def test_write_outputs_records_commit_sha_and_url(tmp_path: Path) -> None:
     """Write commit-sha and commit-url as name=value lines."""
     output = tmp_path / "output"
 

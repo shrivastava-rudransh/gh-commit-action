@@ -1,54 +1,41 @@
 """Tests for commit.__main__."""
 
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 import commit.__main__ as entry
 from commit.errors import ActionError
-from commit.git import Addition, Changes
+from commit.git import FileAddition, FileChanges
 from commit.github import Commit
-from commit.inputs import Inputs
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from commit.inputs import Inputs
+
 COMMIT = Commit(sha="c" * 40, url="https://github.com/owner/repo/commit/ccc")
-HEAD = "h" * 40
-INPUTS = Inputs(
-    allow_empty=False,
-    branch="main",
-    commit_body="",
-    commit_message="message",
-    file_patterns=(".",),
-    graphql_url="https://api.github.com/graphql",
-    output_file=Path("output"),
-    path=Path("/repo"),
-    repository="owner/repo",
-    token="token",
-)
-NO_CHANGES = Changes(additions=(), deletions=())
-ONE_CHANGE = Changes(additions=(Addition(contents=b"a\n", path="a.txt"),), deletions=())
+NO_CHANGES = FileChanges(additions=(), deletions=())
+ONE_CHANGE = FileChanges(additions=(FileAddition(contents=b"a\n", path="a.txt"),), deletions=())
 PAYLOAD = {"query": "mutation"}
 RESPONSE = b"response"
 
 
-class Action:
+class MockAction:
     """Fakes for every step main calls, recording what they receive."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, inputs: Inputs, head_sha: str) -> None:
         """Initialize the fakes."""
         self.calls: dict[str, tuple[Any, ...]] = {}
         self.failing: str | None = None
         self.results: dict[str, object] = {
             "build_payload": PAYLOAD,
-            "git_changes": ONE_CHANGE,
-            "git_head": HEAD,
+            "get_git_changes": ONE_CHANGE,
+            "get_head_sha": head_sha,
             "parse_response": COMMIT,
-            "post_graphql": RESPONSE,
-            "read_inputs": INPUTS,
+            "send_graphql_request": RESPONSE,
+            "read_inputs": inputs,
             "write_outputs": None,
         }
         for name in self.results:
@@ -57,69 +44,76 @@ class Action:
     def fake(self, name: str) -> Callable[..., object]:
         """Return a fake step that records its arguments."""
 
-        def call(*args: object) -> object:
+        def call(*args) -> object:  # type: ignore[no-untyped-def]  # noqa: ANN002
             self.calls[name] = args
             if name == self.failing:
-                raise ActionError(f"{name} failed")
+                message = f"{name} failed"
+                raise ActionError(message)
             return self.results[name]
 
         return call
 
 
 @pytest.fixture
-def action(monkeypatch: pytest.MonkeyPatch) -> Action:
+def action(monkeypatch: pytest.MonkeyPatch, inputs: Inputs, head_sha: str) -> MockAction:
     """Replace every step main calls with a fake."""
-    return Action(monkeypatch)
+    return MockAction(monkeypatch, inputs, head_sha)
 
 
-def test_commit(action: Action, capsys: pytest.CaptureFixture[str]) -> None:
+def test_commit_changes_and_write_outputs(
+    inputs: Inputs, head_sha: str, action: MockAction, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Commit the changes and write the outputs."""
     assert entry.main() == 0
 
-    assert action.calls["git_changes"] == (INPUTS.path, INPUTS.file_patterns)
-    assert action.calls["git_head"] == (INPUTS.path,)
-    assert action.calls["build_payload"] == (INPUTS, ONE_CHANGE, HEAD)
-    assert action.calls["post_graphql"] == (INPUTS.graphql_url, INPUTS.token, PAYLOAD)
+    assert action.calls["get_git_changes"] == (inputs.path, inputs.file_patterns)
+    assert action.calls["get_head_sha"] == (inputs.path,)
+    assert action.calls["build_payload"] == (inputs, ONE_CHANGE, head_sha)
+    assert action.calls["send_graphql_request"] == (inputs.graphql_url, inputs.token, PAYLOAD)
     assert action.calls["parse_response"] == (RESPONSE,)
-    assert action.calls["write_outputs"] == (INPUTS.output_file, COMMIT)
+    assert action.calls["write_outputs"] == (inputs.output_file, COMMIT)
     assert capsys.readouterr().out == f"Created commit {COMMIT.url}\n"
 
 
-def test_no_changes(action: Action, capsys: pytest.CaptureFixture[str]) -> None:
+def test_no_changes_skips_commit_and_outputs(
+    action: MockAction, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Exit without a commit when nothing changed."""
-    action.results["git_changes"] = NO_CHANGES
+    action.results["get_git_changes"] = NO_CHANGES
 
     assert entry.main() == 0
 
-    assert "post_graphql" not in action.calls
+    assert "send_graphql_request" not in action.calls
     assert "write_outputs" not in action.calls
     assert capsys.readouterr().out == "No changes to commit\n"
 
 
-def test_no_changes_allow_empty(action: Action) -> None:
+def test_allow_empty_creates_commit_without_changes(inputs: Inputs, action: MockAction) -> None:
     """Commit without changes when allow-empty is true."""
-    action.results["git_changes"] = NO_CHANGES
-    action.results["read_inputs"] = replace(INPUTS, allow_empty=True)
+    action.results["get_git_changes"] = NO_CHANGES
+    action.results["read_inputs"] = replace(inputs, allow_empty=True)
 
     assert entry.main() == 0
 
     assert action.calls["build_payload"][1] == NO_CHANGES
-    assert action.calls["write_outputs"] == (INPUTS.output_file, COMMIT)
+    assert action.calls["write_outputs"] == (inputs.output_file, COMMIT)
 
 
 @pytest.mark.parametrize(
     "step",
     [
         "read_inputs",
-        "git_changes",
-        "git_head",
+        "get_git_changes",
+        "get_head_sha",
         "build_payload",
-        "post_graphql",
+        "send_graphql_request",
         "parse_response",
         "write_outputs",
     ],
 )
-def test_error(action: Action, capsys: pytest.CaptureFixture[str], step: str) -> None:
+def test_failed_step_reports_error_annotation(
+    action: MockAction, capsys: pytest.CaptureFixture[str], step: str
+) -> None:
     """Report an error annotation and exit 1 when a step fails."""
     action.failing = step
 
@@ -128,9 +122,9 @@ def test_error(action: Action, capsys: pytest.CaptureFixture[str], step: str) ->
     assert capsys.readouterr().out == f"::error::{step} failed\n"
 
 
-def test_error_stops_later_steps(action: Action) -> None:
+def test_error_stops_later_steps(action: MockAction) -> None:
     """Skip the steps after a failing one."""
-    action.failing = "post_graphql"
+    action.failing = "send_graphql_request"
 
     entry.main()
 
@@ -144,10 +138,11 @@ def test_error_message_escaped(
 ) -> None:
     """Escape a multi-line error so the annotation keeps every line."""
 
-    def fail(*_args: object) -> None:
-        raise ActionError("git failed: 100%\nfatal: bad")
+    def fail(*_args) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN002
+        message = "git failed: 100%\nfatal: bad"
+        raise ActionError(message)
 
-    monkeypatch.setattr(entry, "git_changes", fail)
+    monkeypatch.setattr(entry, "get_git_changes", fail)
 
     assert entry.main() == 1
 
@@ -164,12 +159,12 @@ def test_error_message_escaped(
         pytest.param("%0A", "%250A", id="already-encoded"),
     ],
 )
-def test_escape(message: str, expected: str) -> None:
+def test_escape_workflow_message(message: str, expected: str) -> None:
     """Encode the characters workflow commands reserve."""
-    assert entry.escape(message) == expected
+    assert entry.escape_workflow_message(message) == expected
 
 
-def test_log(capsys: pytest.CaptureFixture[str]) -> None:
+def test_log_writes_one_line(capsys: pytest.CaptureFixture[str]) -> None:
     """Write the message as one line to standard output."""
     entry.log("hello")
 

@@ -4,13 +4,13 @@ import os
 import sys
 
 from commit.errors import ActionError
-from commit.git import git_changes, git_head
-from commit.github import build_payload, parse_response, post_graphql
+from commit.git import get_git_changes, get_head_sha
+from commit.github import build_payload, parse_response, send_graphql_request
 from commit.inputs import read_inputs
 from commit.outputs import write_outputs
 
 
-def escape(message: str) -> str:
+def escape_workflow_message(message: str) -> str:
     """Escape a message for a workflow command.
 
     Args:
@@ -42,16 +42,16 @@ def main() -> int:
     """
     try:
         inputs = read_inputs(os.environ)
-        changes = git_changes(inputs.path, inputs.file_patterns)
+        changes = get_git_changes(inputs.path, inputs.file_patterns)
         if changes.is_empty and not inputs.allow_empty:
             log("No changes to commit")
             return 0
 
-        payload = build_payload(inputs, changes, git_head(inputs.path))
-        commit = parse_response(post_graphql(inputs.graphql_url, inputs.token, payload))
+        payload = build_payload(inputs, changes, get_head_sha(inputs.path))
+        commit = parse_response(send_graphql_request(inputs.graphql_url, inputs.token, payload))
         write_outputs(inputs.output_file, commit)
     except ActionError as error:
-        log(f"::error::{escape(str(error))}")
+        log(f"::error::{escape_workflow_message(str(error))}")
         return 1
 
     log(f"Created commit {commit.url}")

@@ -52,7 +52,8 @@ def get_input(env: Mapping[str, str], name: str, *, required: bool = False) -> s
     # The runner sets INPUT_<NAME>, uppercased, with hyphens kept.
     value = env.get(f"INPUT_{name.upper()}", "").strip()
     if required and not value:
-        raise ActionError(f"Input '{name}' is required")
+        message = f"Input '{name}' is required"
+        raise ActionError(message)
 
     return value
 
@@ -72,7 +73,8 @@ def get_variable(env: Mapping[str, str], name: str) -> str:
 
     """
     if not (value := env.get(name, "")):
-        raise ActionError(f"{name} is not set; run this action in GitHub Actions")
+        message = f"{name} is not set; run this action in GitHub Actions"
+        raise ActionError(message)
 
     return value
 
@@ -92,12 +94,13 @@ def parse_boolean(name: str, value: str) -> bool:
 
     """
     if (parsed := BOOLEANS.get(value.lower())) is None:
-        raise ActionError(f"Input '{name}' must be true or false, got '{value}'")
+        message = f"Input '{name}' must be true or false, got '{value}'"
+        raise ActionError(message)
 
     return parsed
 
 
-def parse_patterns(value: str) -> tuple[str, ...]:
+def parse_file_patterns(value: str) -> tuple[str, ...]:
     """Parse the file-pattern input into pathspecs.
 
     Args:
@@ -110,9 +113,10 @@ def parse_patterns(value: str) -> tuple[str, ...]:
         ActionError: If no pathspec is given.
 
     """
-    patterns = tuple(line.strip() for line in value.splitlines() if line.strip())
+    patterns = tuple(pattern for line in value.splitlines() if (pattern := line.strip()))
     if not patterns:
-        raise ActionError("Input 'file-pattern' has no pathspecs")
+        message = "Input 'file-pattern' has no pathspecs"
+        raise ActionError(message)
 
     return patterns
 
@@ -131,29 +135,26 @@ def read_inputs(env: Mapping[str, str]) -> Inputs:
 
     """
     commit_message = get_input(env, "commit-message", required=True)
-    if "\n" in commit_message:
-        raise ActionError(
-            "Input 'commit-message' must be one line; use 'commit-body' for more"
-        )
+    if "\n" in commit_message or "\r" in commit_message:
+        message = "Input 'commit-message' must be one line; use 'commit-body' for more"
+        raise ActionError(message)
 
     graphql_url = get_variable(env, "GITHUB_GRAPHQL_URL")
     if not graphql_url.startswith("https://"):
-        raise ActionError(f"GITHUB_GRAPHQL_URL must use https, got '{graphql_url}'")
+        message = f"GITHUB_GRAPHQL_URL must use https, got '{graphql_url}'"
+        raise ActionError(message)
 
     repository = get_input(env, "repository", required=True)
     if not REPOSITORY_PATTERN.fullmatch(repository):
-        raise ActionError(
-            f"Input 'repository' must be 'owner/name', got '{repository}'"
-        )
+        message = f"Input 'repository' must be 'owner/name', got '{repository}'"
+        raise ActionError(message)
 
     return Inputs(
-        allow_empty=parse_boolean(
-            "allow-empty", get_input(env, "allow-empty") or "false"
-        ),
+        allow_empty=parse_boolean("allow-empty", get_input(env, "allow-empty") or "false"),
         branch=get_input(env, "branch", required=True),
         commit_body=get_input(env, "commit-body"),
         commit_message=commit_message,
-        file_patterns=parse_patterns(get_input(env, "file-pattern")),
+        file_patterns=parse_file_patterns(get_input(env, "file-pattern")),
         graphql_url=graphql_url,
         output_file=Path(get_variable(env, "GITHUB_OUTPUT")),
         path=resolve_path(
@@ -182,12 +183,12 @@ def resolve_path(workspace: str, path: str) -> Path:
     root = Path(workspace).resolve()
     resolved = (root / path).resolve()
     if not resolved.is_relative_to(root):
-        raise ActionError(f"Input 'path' must be inside the workspace, got '{path}'")
+        message = f"Input 'path' must be inside the workspace, got '{path}'"
+        raise ActionError(message)
 
     toplevel = run_git(resolved, "rev-parse", "--show-toplevel").removesuffix(b"\n")
     if resolved != Path(os.fsdecode(toplevel)):
-        raise ActionError(
-            f"Input 'path' must point to the repository root, got '{path}'"
-        )
+        message = f"Input 'path' must point to the repository root, got '{path}'"
+        raise ActionError(message)
 
     return resolved
