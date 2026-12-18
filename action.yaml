@@ -47,4 +47,4 @@ outputs:
 
 runs:
   using: docker
-  image: Dockerfile
+  image: docker://ghcr.io/shrivastava-rudransh/gh-commit-action@sha256:c84537e968951446f09c78f24671aeba499aa9efc34073509961ee68276829fd
